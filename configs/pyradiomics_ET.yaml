@@ -1,0 +1,18 @@
+# PyRadiomics settings for the enhancing tumor (ET, label 4)
+imageType:
+  Original: {}
+  LoG: {sigma: [1.0, 3.0, 5.0]}
+  Wavelet: {}
+featureClass:
+  firstorder:
+  glcm:
+  glrlm:
+  glszm:
+  gldm:
+setting:
+  binWidth: 25
+  force2D: true
+  force2Ddimension: 0
+  voxelArrayShift: 300
+  normalize: false
+  label: 4
