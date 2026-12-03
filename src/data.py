@@ -6,6 +6,7 @@ grading : LGG (0, n=48) vs HGG (1, n=234), 8326 radiomic/shape features (no age;
           BraTS2020 does not provide age for LGG).
 hgg_n1  : HGG survival, 2 equal-count groups (age + 8326 features = 8327).
 hgg_n2  : HGG survival, 4 equal-count groups.
+hgg_n3  : HGG survival, 8 equal-count groups (only for Fig. 7, n = 1, 2, 3).
 Survival-group cut points are recomputed on each training fold (no leakage).
 """
 from pathlib import Path
@@ -21,6 +22,7 @@ TASKS = {
     "grading": dict(file="grading_lgg_hgg.csv", target="CLASS", n_groups=None, theta=0.3),
     "hgg_n1": dict(file="hgg_survival.csv", target="survival_days", n_groups=2, theta=0.4),
     "hgg_n2": dict(file="hgg_survival.csv", target="survival_days", n_groups=4, theta=0.5),
+    "hgg_n3": dict(file="hgg_survival.csv", target="survival_days", n_groups=8, theta=0.5),  # Fig. 7 only
 }
 
 _cache = {}

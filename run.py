@@ -7,6 +7,8 @@ python run.py --exp ablation --tasks grading hgg_n1 --repeats 5
 python run.py --exp all --repeats 5 --jobs 10
 python run.py --exp main --tasks grading --repeats 1 --folds 0 --smoke   # quick test
 """
+import json
+from pathlib import Path
 import argparse
 import multiprocessing as mp
 import os
@@ -21,7 +23,7 @@ from src.pipeline import run_job  # noqa: E402
 
 ALL_TASKS = ["grading", "hgg_n1", "hgg_n2"]
 BASELINES = ["pca", "rfecv", "lasso", "mi", "mgmc", "bfcga", "2sgpw",
-             "enet", "relieff", "boruta", "lgbm_sel", "xgb_sel", "pls", "ae", "mtgpsa"]
+             "enet", "relieff", "boruta", "lgbm_sel", "xgb_sel", "pls", "ae", "mtgpsa", "m6gp"]
 
 
 def experiment_jobs(exp, tasks, repeats, folds, smoke=False):
@@ -61,6 +63,20 @@ def experiment_jobs(exp, tasks, repeats, folds, smoke=False):
         elif exp == "theta":       # fixed theta values
             for th in [0.1, 0.3, 0.5, 0.7, 0.9]:
                 add(t, f"theta_{th}", dict(theta=th))
+        elif exp == "theta_surv":  # fixed theta values on the HGG tasks, with the survival-time prediction
+            for th in [0.1, 0.3, 0.5, 0.7, 0.9]:
+                add(t, f"theta_{th}", dict(theta=th), survival=surv)
+        elif exp == "theta_local":  # local sensitivity around the theta chosen in each training fold
+            for r in repeats:       # (needs the results of --exp main)
+                for f in folds:
+                    main_f = Path(__file__).resolve().parent / "results" / "main" / t / "ours" / f"r{r}_f{f}.json"
+                    th0 = float(json.load(open(main_f))["info"]["theta"])
+                    for d in (-0.08, -0.05, -0.02, 0.02, 0.05, 0.08):
+                        th = round(min(0.98, max(0.02, th0 + d)), 3)
+                        jobs.append(dict(exp=exp, task=t, method=f"theta_loc{d:+.2f}", repeat=r, fold=f,
+                                         opts=dict(theta=th), theta_star=th0, survival=surv))
+        elif exp == "ngroups":     # n = 3 (eight survival groups), our method only
+            add(t, "ours", survival=True)
         elif exp == "survival":    # standard survival models and metrics
             add(t, "surv_ext")
         elif exp == "hparam":      # one-at-a-time sensitivity of the other MEFC settings
@@ -82,7 +98,8 @@ def experiment_jobs(exp, tasks, repeats, folds, smoke=False):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--exp", default="main", choices=["main", "ablation", "theta", "ranking", "hparam", "robust", "survival", "all"])
+    ap.add_argument("--exp", default="main", choices=["main", "ablation", "theta", "theta_surv", "theta_local", "ngroups", "ranking", "hparam",
+                                                   "robust", "survival", "all"])
     ap.add_argument("--tasks", nargs="+", default=None)
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--folds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
@@ -90,10 +107,12 @@ def main():
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--methods", nargs="+", default=None, help="only run these methods")
     a = ap.parse_args()
-    exps = ["main", "ablation", "theta", "ranking", "survival", "hparam", "robust"] if a.exp == "all" else [a.exp]
+    exps = (["main", "ablation", "theta", "theta_surv", "theta_local", "ngroups", "ranking", "survival", "hparam",
+             "robust"] if a.exp == "all" else [a.exp])
     default_tasks = {"main": ALL_TASKS, "ablation": ["grading", "hgg_n1"], "theta": ALL_TASKS,
                      "ranking": ["grading", "hgg_n1"], "hparam": ["grading", "hgg_n1"], "robust": ALL_TASKS,
-                     "survival": ["hgg_n1", "hgg_n2"]}
+                     "survival": ["hgg_n1", "hgg_n2"], "theta_surv": ["hgg_n1", "hgg_n2"],
+                     "theta_local": ALL_TASKS, "ngroups": ["hgg_n3"]}
     jobs = []
     for e in exps:
         jobs += experiment_jobs(e if not a.smoke else e, a.tasks or default_tasks[e],

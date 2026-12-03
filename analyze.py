@@ -19,7 +19,7 @@ RES = ROOT / "results"
 CLF_KEYS = ["acc", "prec", "rec", "f1", "bacc", "mcc", "auroc", "auprc", "sens", "spec"]
 NAMES = {"enet": "Elastic Net", "relieff": "ReliefF top-k", "boruta": "Boruta", "lgbm_sel": "LightGBM top-k",
          "xgb_sel": "XGBoost top-k (embedded)", "pls": "PLS (supervised DR)", "ae": "Autoencoder",
-         "mtgpsa": "MTGP-SA (Chen 2025)", "lgbm_direct": "LightGBM (all features)", 
+         "mtgpsa": "MTGP-SA", "m6gp": "M6GP", "lgbm_direct": "LightGBM (all features)", 
          "ours": "Ours (IFS+CFS)", "abl_single_rank": "Single XGBoost ranking (no bagging, no ReliefF)",
          "abl_no_hyb": "w/o hybrid ranking (bagged XGBoost only)", "abl_single_run": "w/o ensemble (single MEFC run)",
          
@@ -216,36 +216,10 @@ def cost(rows):
     return pd.DataFrame(out)
 
 
-def convergence(rows, path):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    by = defaultdict(list)
-    for r in rows:
-        if r["job"]["method"] == "ours" and "info" in r:
-            by[r["job"]["task"]].append(pd.DataFrame(r["info"]["gp_log"]))
-    if not by:
-        return
-    fig, axes = plt.subplots(1, len(by), figsize=(4.2 * len(by), 3.2), squeeze=False)
-    for ax, (task, logs) in zip(axes[0], sorted(by.items())):
-        L = pd.concat(logs).groupby("gen").mean()
-        ax.plot(L.index, L.acc_max * 100, label="best Accuracy")
-        ax.plot(L.index, L.acc_mean * 100, label="mean Accuracy")
-        ax2 = ax.twinx()
-        ax2.plot(L.index, L.cov_mean, color="gray", ls="--", label="mean Coverage")
-        ax.set_title(task, fontname="Times New Roman")
-        ax.set_xlabel("Generation", fontname="Times New Roman")
-        ax.set_ylabel("Inner-CV accuracy (%)", fontname="Times New Roman")
-        ax2.set_ylabel("Coverage", fontname="Times New Roman")
-    axes[0][0].legend(loc="lower right", fontsize=8)
-    fig.tight_layout()
-    fig.savefig(path, dpi=300)
-
-
 def friedman_ranking(tc, metric="acc"):
-    """Average rank of the reduction methods over the 12 settings (3 tasks x 4 classifiers), Friedman test
+    """Average rank of the reduction methods over the 6 settings (3 tasks x DT and SVM), Friedman test
     and Holm-corrected comparison of every method against ours (two-sided z test on the rank difference)."""
-    d = tc[~tc.key.isin(["xgb_direct", "lgbm_direct"])].copy()
+    d = tc[~tc.key.isin(["xgb_direct", "lgbm_direct"]) & tc.clf.isin(["DT", "SVM"])].copy()
     d["v"] = d[metric].map(lambda x: float(str(x).split(" ± ")[0]))
     R = pd.concat([(-g.set_index("key").v).rank(method="average") for _, g in d.groupby(["task", "clf"])], axis=1)
     k, n = R.shape
@@ -260,11 +234,8 @@ def friedman_ranking(tc, metric="acc"):
     return out.sort_values("avg_rank"), chi
 
 
-def _calibration(s_rows, csv_path, png_path):
-    """Pooled 1-year calibration: predicted S(365) vs observed proportion alive, by predicted decile."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+def _calibration(s_rows, csv_path):
+    """Pooled 1-year calibration: predicted S(365) vs observed proportion alive, by predicted quintile."""
     recs = []
     for r in s_rows:
         for k, v in r["surv_ext"].items():
@@ -276,7 +247,6 @@ def _calibration(s_rows, csv_path, png_path):
     if df.empty:
         return
     out = []
-    fig, ax = plt.subplots(figsize=(4.2, 4))
     for (task, sp, mdl), g in df[df.repeat == 0].groupby(["task", "space", "model"]):
         g = g.assign(bin=pd.qcut(g.pred.rank(method="first"), 5, labels=False))
         cal = g.groupby("bin").agg(pred=("pred", "mean"), obs=("obs", "mean"), n=("obs", "size"))
@@ -284,14 +254,6 @@ def _calibration(s_rows, csv_path, png_path):
         ici = float(np.mean(np.abs(cal.pred - cal.obs)))
         out.append(dict(task=task, features=sp, model=mdl, calibration_in_the_large=round(citl, 3),
                         mean_abs_calibration_error=round(ici, 3), n=len(g)))
-        if task == "hgg_n1" and mdl == "cox":
-            ax.plot(cal.pred, cal.obs, marker="o", label=f"{sp} · Cox")
-    ax.plot([0, 1], [0, 1], ls="--", color="gray")
-    ax.set_xlabel("Predicted 1-year survival", fontname="Times New Roman")
-    ax.set_ylabel("Observed 1-year survival", fontname="Times New Roman")
-    ax.legend(fontsize=8)
-    fig.tight_layout()
-    fig.savefig(png_path, dpi=300)
     pd.DataFrame(out).to_csv(csv_path, index=False)
 
 
@@ -308,13 +270,13 @@ def main():
         df = flatten(main_rows)
         df.to_csv(T / "main_fold_level.csv", index=False)
         tc = table_clf(df[df.method.isin(["ours", "pca", "rfecv", "lasso", "mi", "mgmc", "bfcga", "2sgpw", "xgb_direct",
-                                          "enet", "relieff", "boruta", "lgbm_sel", "xgb_sel", "pls", "ae", "mtgpsa",
+                                          "enet", "relieff", "boruta", "lgbm_sel", "xgb_sel", "pls", "ae", "mtgpsa", "m6gp",
                                           "lgbm_direct"])])
         tc.to_csv(T / "main_classification.csv", index=False)
         for mt in ("acc", "auroc"):
             fr, chi = friedman_ranking(tc, mt)
             fr.to_csv(T / f"ranking_friedman_{mt}.csv", index=False)
-            md += [f"## Average rank over 12 settings ({mt}; Friedman chi2 = {chi.statistic:.1f}, p = {chi.pvalue:.1e})\n",
+            md += [f"## Average rank over 6 settings ({mt}; Friedman chi2 = {chi.statistic:.1f}, p = {chi.pvalue:.1e})\n",
                    fr.to_markdown(index=False), "\n"]
         md += ["## Classification (outer test folds)\n", tc.to_markdown(index=False), "\n"]
         ts, sdf = table_surv(main_rows)
@@ -329,7 +291,6 @@ def main():
         cs = cost(main_rows)
         cs.to_csv(T / "cost.csv", index=False)
         md += ["## Computational cost\n", cs.to_markdown(index=False), "\n"]
-        convergence(main_rows, T / "convergence.png")
     abl_rows = load(f"{P}ablation")
     if abl_rows or main_rows:
         rows = abl_rows + [r for r in main_rows if r["job"]["method"] in ("ours", "xgb_direct")
@@ -450,7 +411,7 @@ def main():
         ts_ = pd.DataFrame(out)
         ts_.to_csv(T / "survival_models.csv", index=False)
         md += ["## Survival models (C-index, Uno C, td-AUC, IBS, 1-year Brier)\n", ts_.to_markdown(index=False), "\n"]
-        _calibration(s_rows, T / "calibration_1y.csv", T / "calibration_1y.png")
+        _calibration(s_rows, T / "calibration_1y.csv")
     (RES / f"{P}summary.md").write_text("\n".join(md))
     print("\n".join(md))
 

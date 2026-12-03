@@ -20,13 +20,13 @@ from xgboost import XGBClassifier
 from . import data as D
 from . import evaluation as E
 from . import ranking as R
-from .gp_core import MEFC, StandardGP, AccEvaluator, MultiTreeGP, terminals_of
+from .gp_core import MEFC, StandardGP, AccEvaluator, terminals_of
 
 ROOT = Path(__file__).resolve().parents[1]
 RES = ROOT / "results"
 CACHE = RES / "_cache"
 
-TASK_ID = {"grading": 1, "hgg_n1": 2, "hgg_n2": 3}
+TASK_ID = {"grading": 1, "hgg_n1": 2, "hgg_n2": 3, "hgg_n3": 4}
 CACHE_TAG = ""  # set per job when the training data are perturbed (robustness runs)
 N_RUNS = 5  # MEFC is run with 5 GP seeds and the downstream models are soft-voted
 
@@ -328,23 +328,32 @@ def build_baseline(method, fd, Xs_tr, Xs_te, task, repeat, fold, seed):
         F_tr, F_te = pls_transform(Xs_tr, y, Xs_te, k)
     elif method == "ae":
         F_tr, F_te = ae_transform(Xs_tr, Xs_te, k, seed)
-    elif method == "mtgpsa":  # Chen et al. 2025 (KBS 319:113643), re-implemented
-        names = np.array(fd["names"])
-        mi = mutual_info_classif(Xs_tr, y, random_state=seed)
-        cand = np.argsort(-mi)[:300]
-        keep = []
-        for j in cand:  # redundancy filter |r| > 0.9 to an already kept feature
-            if all(abs(np.corrcoef(Xs_tr[:, j], Xs_tr[:, i])[0, 1]) <= 0.9 for i in keep):
-                keep.append(j)
-        tidx = np.array(keep)
-        eng = MultiTreeGP(Xs_tr[:, tidx], y, list(names[tidx]), n_trees=k, seed=seed)
-        eng.run()
-        F_tr = eng.transform(Xs_tr[:, tidx], list(names[tidx]))
-        F_te = eng.transform(Xs_te[:, tidx], list(names[tidx]))
+    elif method == "mtgpsa":  # Chen et al. 2025 (KBS 319:113643), FSSAGP re-implemented from the full text
+        from .fssagp import FSSAGP
+        names = list(fd["names"])
+        eng = FSSAGP(Xs_tr, y, names, seed=seed).run()
+        F_tr, F_te = eng.transform(Xs_tr, names), eng.transform(Xs_te, names)
         kk = _dedupe(F_tr)
         F_tr, F_te = F_tr[:, kk], F_te[:, kk]
-        info.update(nfe=eng.nfe, gp_log=eng.log, n_preselected=int(len(tidx)),
+        info.update(nfe=eng.nfe, gp_log=eng.log, n_su=int(len(eng.idx_su)), n_cc=int(len(eng.idx_cc)),
+                    n_tree=eng.n_tree, fs_time=eng.fs_time, gp_runtime=eng.runtime,
                     cfs_expr=[str(eng.best[i]) for i in kk])
+    elif method == "m6gp":  # Batista et al., M6GP, IEEE CEC 2024; authors' package m6gp 1.1.0
+        import pandas as pd
+        from m6gp import M6GP
+        cols = [f"x{j}" for j in range(Xs_tr.shape[1])]
+        Dtr, Dte = pd.DataFrame(Xs_tr, columns=cols), pd.DataFrame(Xs_te, columns=cols)
+        mdl = M6GP(population_size=200, max_generation=50, random_state=seed, verbose=False, threads=1)
+        tg = time.time()
+        mdl.fit(Dtr, pd.Series(y))
+        best = mdl.getBestIndividual()
+        F_tr = np.nan_to_num(best.convert(Dtr).to_numpy(dtype=float))
+        F_te = np.nan_to_num(best.convert(Dte).to_numpy(dtype=float))
+        kk = _dedupe(F_tr)
+        if len(kk):
+            F_tr, F_te = F_tr[:, kk], F_te[:, kk]
+        info.update(gp_runtime=time.time() - tg, n_dims=int(best.getNumberOfDimensions()),
+                    cfs_expr=[str(d) for d in best.dimensions][:50])
     elif method in ("mgmc", "bfcga", "2sgpw"):
         names = np.array(fd["names"])
         if method == "mgmc":
